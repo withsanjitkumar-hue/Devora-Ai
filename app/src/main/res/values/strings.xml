@@ -37,5 +37,7 @@
     <string name="cd_send_message">Send message</string>
     <string name="cd_voice_mic">Start voice input</string>
     <string name="cd_pick_image">Upload image for vision analysis</string>
+    <string name="privacy_title">Privacy Information</string>
+    <string name="privacy_subtitle">Local storage, direct Gemini API &amp; data controls</string>
     <string name="cd_back">Navigate back</string>
 </resources>

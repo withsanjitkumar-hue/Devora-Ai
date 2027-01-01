@@ -1,5 +1,9 @@
 package com.example.ui.screens
 
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,17 +26,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CheckCircle
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.NetworkCheck
-import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -59,6 +64,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -66,10 +72,16 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ai.ConnectionStatus
+import com.example.data.ai.ElevenLabsStatus
+import com.example.data.ai.ElevenLabsVoice
 import com.example.data.local.MemoryItemEntity
 import com.example.data.preferences.AiModelOption
+import com.example.data.preferences.ChatLanguage
 import com.example.data.preferences.DevoraSettings
-import com.example.data.preferences.LanguagePreference
+import com.example.data.preferences.ElevenLabsModelOption
+import com.example.data.preferences.VoiceLanguage
+import com.example.voice.VoiceEngine
+import com.example.voice.VoicePlaybackState
 import com.example.ui.components.GlassCard
 import com.example.ui.theme.CrispWhite
 import com.example.ui.theme.ErrorCoral
@@ -84,30 +96,52 @@ import com.example.ui.theme.SoftLavender
 import com.example.ui.theme.SuccessMint
 import com.example.ui.theme.WarningAmber
 
+private const val GOOGLE_AI_STUDIO_API_KEY_URL = "https://aistudio.google.com/apikey"
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: DevoraSettings,
     connectionStatus: ConnectionStatus,
+    elevenLabsStatus: ElevenLabsStatus,
+    elevenLabsVoices: List<ElevenLabsVoice>,
+    isLoadingVoices: Boolean,
+    isPreviewingVoice: Boolean,
+    playbackState: VoicePlaybackState,
+    activeVoiceEngine: VoiceEngine,
     memories: List<MemoryItemEntity>,
     onSelectModel: (AiModelOption) -> Unit,
     onSaveCustomModelId: (String) -> Unit,
     onSaveApiKey: (String) -> Unit,
     onSaveSystemPrompt: (String) -> Unit,
     onResetSystemPrompt: () -> Unit,
-    onSelectLanguage: (LanguagePreference) -> Unit,
+    onSelectChatLanguage: (ChatLanguage) -> Unit,
+    onSelectVoiceLanguage: (VoiceLanguage) -> Unit,
     onToggleAutoSpeak: (Boolean) -> Unit,
+    onPauseOrResumeVoice: () -> Unit,
+    onStopVoice: () -> Unit,
+    onSaveElevenLabsKey: (String) -> Unit,
+    onTestElevenLabsConnection: (String?) -> Unit,
+    onLoadElevenLabsVoices: (String?) -> Unit,
+    onSelectElevenLabsVoice: (ElevenLabsVoice) -> Unit,
+    onSelectElevenLabsModel: (ElevenLabsModelOption) -> Unit,
+    onPreviewElevenLabsVoice: (String?) -> Unit,
     onTestConnection: (String?) -> Unit,
+    onToggleMemory: (Boolean) -> Unit,
     onAddMemory: (String) -> Unit,
+    onUpdateMemory: (MemoryItemEntity, String) -> Unit,
     onDeleteMemory: (String) -> Unit,
     onClearAllMemories: () -> Unit,
+    onOpenPrivacy: () -> Unit,
+    onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     var apiKeyDraft by remember { mutableStateOf(settings.geminiApiKey) }
     var showApiKey by remember { mutableStateOf(false) }
+    var showDeleteKeyConfirm by remember { mutableStateOf(false) }
     var customModelDraft by remember { mutableStateOf(settings.customModelId) }
     var promptDraft by remember { mutableStateOf(settings.systemPrompt) }
-    var newMemoryDraft by remember { mutableStateOf("") }
 
     LaunchedEffect(settings.geminiApiKey) {
         apiKeyDraft = settings.geminiApiKey
@@ -117,6 +151,34 @@ fun SettingsScreen(
     }
     LaunchedEffect(settings.systemPrompt) {
         promptDraft = settings.systemPrompt
+    }
+
+    if (showDeleteKeyConfirm) {
+        AlertDialog(
+            onDismissRequest = { showDeleteKeyConfirm = false },
+            containerColor = NavyElevated,
+            titleContentColor = CrispWhite,
+            textContentColor = MutedSlate,
+            title = { Text("Delete Saved API Key?") },
+            text = { Text("This removes your encrypted Gemini API key from this device. Chats won't connect until you save a key again.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showDeleteKeyConfirm = false
+                        apiKeyDraft = ""
+                        onSaveApiKey("")
+                    },
+                    modifier = Modifier.testTag("confirm_delete_api_key_button")
+                ) {
+                    Text("Delete", color = ErrorCoral)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteKeyConfirm = false }) {
+                    Text("Cancel", color = NeonCyan)
+                }
+            }
+        )
     }
 
     Box(
@@ -137,13 +199,13 @@ fun SettingsScreen(
                     color = CrispWhite
                 )
                 Text(
-                    text = "Configure your Gemini API key, Flash models, personality & memory",
+                    text = "Personal Gemini API key, model selection, memory & privacy",
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedSlate
                 )
             }
 
-            // Direct Gemini API Key & Connection Test
+            // Personal Gemini API Key & Connection Test
             item {
                 GlassCard(modifier = Modifier.fillMaxWidth()) {
                     Row(
@@ -170,7 +232,7 @@ fun SettingsScreen(
                             connectionStatus is ConnectionStatus.Connected -> "Connected" to SuccessMint
                             connectionStatus is ConnectionStatus.Error -> "Issue Detected" to ErrorCoral
                             !settings.hasApiKey -> "Key Needed" to WarningAmber
-                            else -> "Key Saved" to NeonCyan
+                            else -> "Encrypted" to NeonCyan
                         }
                         Surface(
                             color = badgeColor.copy(alpha = 0.16f),
@@ -200,8 +262,35 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
-                        text = "Connects directly to the official Google Gemini API over HTTPS. Your API key is stored locally on this device for testing.",
+                        text = "Devora AI has no login and no developer API key. Your device connects directly to Google Gemini API over HTTPS using your own personal key, encrypted locally with Android Keystore (AES-256-GCM).",
                         style = MaterialTheme.typography.bodySmall,
+                        color = MutedSlate
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = { openExternalUrl(context, GOOGLE_AI_STUDIO_API_KEY_URL, onShowMessage) },
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("get_api_key_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                            contentDescription = null,
+                            tint = NeonCyan,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Get Your Free Gemini API Key", color = NeonCyan)
+                    }
+
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Note: Google may ask you to sign in on aistudio.google.com to create your key — this is NOT an in-app Gmail login. You manage your own Google API quota & billing. Keep your key private; no client-only app can guarantee 100% protection on a rooted or debugged device.",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MutedSlate
                     )
 
@@ -210,7 +299,7 @@ fun SettingsScreen(
                     OutlinedTextField(
                         value = apiKeyDraft,
                         onValueChange = { apiKeyDraft = it },
-                        label = { Text("Paste Gemini API Key", color = MutedSlate) },
+                        label = { Text("Paste Your Personal Gemini API Key", color = MutedSlate) },
                         placeholder = { Text("AIza...", color = MutedSlate) },
                         singleLine = true,
                         visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -249,6 +338,7 @@ fun SettingsScreen(
                     ) {
                         Button(
                             onClick = { onSaveApiKey(apiKeyDraft) },
+                            enabled = apiKeyDraft.isNotBlank(),
                             colors = ButtonDefaults.buttonColors(containerColor = NeonCyan),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
@@ -262,20 +352,20 @@ fun SettingsScreen(
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Save API Key", color = ObsidianVoid)
+                            Text(
+                                text = if (settings.hasApiKey) "Replace API Key" else "Save API Key",
+                                color = ObsidianVoid
+                            )
                         }
 
-                        if (settings.hasApiKey || apiKeyDraft.isNotBlank()) {
+                        if (settings.hasApiKey) {
                             OutlinedButton(
-                                onClick = {
-                                    apiKeyDraft = ""
-                                    onSaveApiKey("")
-                                },
+                                onClick = { showDeleteKeyConfirm = true },
                                 border = BorderStroke(1.dp, ErrorCoral.copy(alpha = 0.55f)),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.testTag("clear_api_key_button")
+                                modifier = Modifier.testTag("delete_api_key_button")
                             ) {
-                                Text("Clear", color = ErrorCoral)
+                                Text("Delete", color = ErrorCoral)
                             }
                         }
                     }
@@ -291,7 +381,11 @@ fun SettingsScreen(
                             )
                             Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = "${connectionStatus.modelName} connected (${connectionStatus.latencyMs}ms)",
+                                text = if (connectionStatus.latencyMs > 0L) {
+                                    "${connectionStatus.modelName} connected (${connectionStatus.latencyMs}ms)"
+                                } else {
+                                    "${connectionStatus.modelName} active"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = SuccessMint
                             )
@@ -349,11 +443,35 @@ fun SettingsScreen(
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Gemini Flash Model Selection",
+                            text = "Gemini Model Selection",
                             style = MaterialTheme.typography.titleLarge,
                             color = CrispWhite
                         )
                     }
+                    Spacer(modifier = Modifier.height(8.dp))
+
+                    Surface(
+                        color = NeonCyan.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("active_model_banner")
+                    ) {
+                        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                            Text(
+                                text = "ACTIVE MODEL",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = NeonCyan
+                            )
+                            Text(
+                                text = "${settings.effectiveModelDisplayName} (${settings.effectiveModelId})",
+                                style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
+                                color = CrispWhite
+                            )
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(10.dp))
 
                     AiModelOption.entries.forEach { option ->
@@ -397,7 +515,7 @@ fun SettingsScreen(
                                         color = CrispWhite
                                     )
                                     Text(
-                                        text = option.subtitle,
+                                        text = "${option.modelId} • ${option.subtitle}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MutedSlate
                                     )
@@ -415,8 +533,8 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = customModelDraft,
                             onValueChange = { customModelDraft = it },
-                            label = { Text("Optional Custom Model ID", color = MutedSlate) },
-                            placeholder = { Text("e.g. gemini-2.5-flash", color = MutedSlate) },
+                            label = { Text("Custom Model ID (Optional)", color = MutedSlate) },
+                            placeholder = { Text("e.g. gemini-3.5-flash-lite", color = MutedSlate) },
                             singleLine = true,
                             textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFamily),
                             shape = RoundedCornerShape(12.dp),
@@ -428,88 +546,72 @@ fun SettingsScreen(
                                 focusedTextColor = CrispWhite,
                                 unfocusedTextColor = CrispWhite
                             ),
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("custom_model_input")
                         )
                         Button(
                             onClick = { onSaveCustomModelId(customModelDraft) },
                             colors = ButtonDefaults.buttonColors(containerColor = NavyElevated),
                             border = BorderStroke(1.dp, NeonPurple.copy(alpha = 0.6f)),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("apply_custom_model_button")
                         ) {
                             Text("Apply", color = CrispWhite)
                         }
                     }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Devora never switches models silently. If a model is unavailable on your API key, you'll see an error and can choose another model here.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MutedSlate
+                    )
                 }
             }
 
-            // Language & Voice
+            // B. ElevenLabs API Settings (independent card)
             item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Language & Voice",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = CrispWhite
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        LanguagePreference.entries.forEach { pref ->
-                            val selected = settings.languagePreference == pref
-                            Surface(
-                                color = if (selected) NeonPurple.copy(alpha = 0.28f) else NavyElevated,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(
-                                    1.dp,
-                                    if (selected) NeonCyan else GlassBorderLight.copy(alpha = 0.3f)
-                                ),
-                                onClick = { onSelectLanguage(pref) }
-                            ) {
-                                Text(
-                                    text = pref.label,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = CrispWhite,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
-                                )
-                            }
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = settings.languagePreference.hint,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedSlate
-                    )
+                SettingsElevenLabsCard(
+                    settings = settings,
+                    status = elevenLabsStatus,
+                    voices = elevenLabsVoices,
+                    isLoadingVoices = isLoadingVoices,
+                    isPreviewingVoice = isPreviewingVoice,
+                    onSaveApiKey = onSaveElevenLabsKey,
+                    onTestConnection = onTestElevenLabsConnection,
+                    onLoadVoices = onLoadElevenLabsVoices,
+                    onSelectVoice = onSelectElevenLabsVoice,
+                    onSelectModel = onSelectElevenLabsModel,
+                    onPreviewVoice = onPreviewElevenLabsVoice
+                )
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Auto-Speak AI Replies",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = CrispWhite
-                            )
-                            Text(
-                                text = "Read responses aloud automatically via TTS",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MutedSlate
-                            )
-                        }
-                        Switch(
-                            checked = settings.autoSpeakResponses,
-                            onCheckedChange = onToggleAutoSpeak,
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = ObsidianVoid,
-                                checkedTrackColor = NeonCyan
-                            )
-                        )
-                    }
-                }
+            // C. Chat Language (independent card — default Hinglish)
+            item {
+                ChatLanguageCard(
+                    selectedLanguage = settings.chatLanguage,
+                    onSelectChatLanguage = onSelectChatLanguage
+                )
+            }
+
+            // D. Voice Language (independent card — default Hindi)
+            item {
+                VoiceLanguageCard(
+                    selectedVoiceLanguage = settings.voiceLanguage,
+                    onSelectVoiceLanguage = onSelectVoiceLanguage
+                )
+            }
+
+            // E. Voice Assistant Controls (independent card)
+            item {
+                VoiceAssistantCard(
+                    settings = settings,
+                    playbackState = playbackState,
+                    activeVoiceEngine = activeVoiceEngine,
+                    onToggleAutoSpeak = onToggleAutoSpeak,
+                    onPauseOrResume = onPauseOrResumeVoice,
+                    onStop = onStopVoice
+                )
             }
 
             // System Prompt
@@ -565,130 +667,54 @@ fun SettingsScreen(
                 }
             }
 
-            // Memory System
+            // Personal Memory System
             item {
-                GlassCard(modifier = Modifier.fillMaxWidth()) {
+                SettingsMemoryCard(
+                    memoryEnabled = settings.memoryEnabled,
+                    memories = memories,
+                    onToggleMemory = onToggleMemory,
+                    onAddMemory = onAddMemory,
+                    onUpdateMemory = onUpdateMemory,
+                    onDeleteMemory = onDeleteMemory,
+                    onClearAllMemories = onClearAllMemories
+                )
+            }
+
+            // Privacy Information
+            item {
+                GlassCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_privacy_card"),
+                    onClick = onOpenPrivacy
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Rounded.Psychology,
-                                contentDescription = null,
-                                tint = NeonCyan
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
+                        Icon(
+                            imageVector = Icons.Rounded.Shield,
+                            contentDescription = null,
+                            tint = SuccessMint
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = stringResource(R.string.memory_title),
-                                style = MaterialTheme.typography.titleLarge,
+                                text = stringResource(R.string.privacy_title),
+                                style = MaterialTheme.typography.titleMedium,
                                 color = CrispWhite
                             )
-                        }
-                        if (memories.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = onClearAllMemories,
-                                border = BorderStroke(1.dp, ErrorCoral.copy(alpha = 0.6f)),
-                                shape = RoundedCornerShape(12.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                modifier = Modifier.testTag("clear_memory_button")
-                            ) {
-                                Text("Clear All", color = ErrorCoral, style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "User-approved preferences and facts Devora remembers across chats.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MutedSlate
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = newMemoryDraft,
-                            onValueChange = { newMemoryDraft = it },
-                            placeholder = { Text("Add preference (e.g. Prefer concise Kotlin)", color = MutedSlate) },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = NeonCyan,
-                                unfocusedBorderColor = GlassBorderLight,
-                                focusedContainerColor = NavyElevated,
-                                unfocusedContainerColor = NavyElevated,
-                                focusedTextColor = CrispWhite,
-                                unfocusedTextColor = CrispWhite
-                            ),
-                            modifier = Modifier.weight(1f)
-                        )
-                        IconButton(
-                            onClick = {
-                                if (newMemoryDraft.isNotBlank()) {
-                                    onAddMemory(newMemoryDraft)
-                                    newMemoryDraft = ""
-                                }
-                            },
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(CircleShape)
-                                .background(NeonCyan)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Add,
-                                contentDescription = "Save memory",
-                                tint = ObsidianVoid
+                            Text(
+                                text = stringResource(R.string.privacy_subtitle),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MutedSlate
                             )
                         }
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    if (memories.isEmpty()) {
-                        Text(
-                            text = "No memories saved yet. Tap 'Remember' on any AI message or add one above.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MutedSlate
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = null,
+                            tint = MutedSlate
                         )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            memories.forEach { item ->
-                                Surface(
-                                    color = NavyElevated,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, GlassBorderLight.copy(alpha = 0.25f)),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = item.content,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = CrispWhite,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(
-                                            onClick = { onDeleteMemory(item.id) },
-                                            modifier = Modifier.minimumInteractiveComponentSize()
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Delete memory",
-                                                tint = ErrorCoral,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
             }
@@ -703,7 +729,7 @@ fun SettingsScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Created & developed by Sanjit Kumar (Sanjit FXP) • Powered by official Google Gemini API over HTTPS.",
+                        text = "Created & developed by Sanjit Kumar (Sanjit FXP) • Direct HTTPS connection to official Google Gemini API.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MutedSlate
                     )
@@ -712,5 +738,22 @@ fun SettingsScreen(
 
             item { Spacer(modifier = Modifier.height(16.dp)) }
         }
+    }
+}
+
+private fun openExternalUrl(
+    context: Context,
+    url: String,
+    onError: (String) -> Unit
+) {
+    try {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        context.startActivity(intent)
+    } catch (_: ActivityNotFoundException) {
+        onError("No browser found. Visit $url manually.")
+    } catch (_: Exception) {
+        onError("Unable to open browser. Visit $url manually.")
     }
 }

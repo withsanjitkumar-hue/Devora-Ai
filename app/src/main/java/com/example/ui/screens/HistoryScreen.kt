@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Share
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +31,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -61,11 +63,40 @@ fun HistoryScreen(
     sessions: List<ChatSessionEntity>,
     onOpenSession: (ChatSessionEntity) -> Unit,
     onDeleteSession: (String) -> Unit,
+    onClearAllHistory: () -> Unit,
     onExportSession: (ChatSessionEntity) -> Unit,
     onStartNewChat: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var showClearAllDialog by remember { mutableStateOf(false) }
+
+    if (showClearAllDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearAllDialog = false },
+            containerColor = NavyElevated,
+            titleContentColor = CrispWhite,
+            textContentColor = MutedSlate,
+            title = { Text("Clear All Chat History?") },
+            text = { Text("This permanently deletes all ${sessions.size} saved conversations and attached images from this device.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        showClearAllDialog = false
+                        onClearAllHistory()
+                    },
+                    modifier = Modifier.testTag("history_confirm_clear_all_button")
+                ) {
+                    Text("Delete All", color = ErrorCoral)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearAllDialog = false }) {
+                    Text("Cancel", color = NeonCyan)
+                }
+            }
+        )
+    }
     val filtered = remember(sessions, searchQuery) {
         if (searchQuery.isBlank()) sessions
         else sessions.filter {
@@ -103,29 +134,56 @@ fun HistoryScreen(
                     )
                 }
 
-                Surface(
-                    color = NeonCyan.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
-                    onClick = onStartNewChat,
-                    modifier = Modifier.testTag("history_new_chat_button")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    if (sessions.isNotEmpty()) {
+                        Surface(
+                            color = ErrorCoral.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, ErrorCoral.copy(alpha = 0.45f)),
+                            onClick = { showClearAllDialog = true },
+                            modifier = Modifier.testTag("history_clear_all_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.DeleteOutline,
+                                    contentDescription = "Clear all history",
+                                    tint = ErrorCoral,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = NeonCyan.copy(alpha = 0.16f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, NeonCyan.copy(alpha = 0.45f)),
+                        onClick = onStartNewChat,
+                        modifier = Modifier.testTag("history_new_chat_button")
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Add,
-                            contentDescription = null,
-                            tint = NeonCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "New",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = CrispWhite
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Add,
+                                contentDescription = null,
+                                tint = NeonCyan,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "New",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = CrispWhite
+                            )
+                        }
                     }
                 }
             }

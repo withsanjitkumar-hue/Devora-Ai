@@ -59,6 +59,7 @@ import com.example.ui.screens.ChatScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.ImageAiScreen
+import com.example.ui.screens.PrivacyScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.WelcomeScreen
 import com.example.ui.theme.CrispWhite
@@ -77,6 +78,7 @@ object DevoraRoutes {
     const val HISTORY = "history"
     const val IMAGE_AI = "image_ai"
     const val SETTINGS = "settings"
+    const val PRIVACY = "privacy"
 }
 
 private data class BottomTab(
@@ -107,6 +109,9 @@ fun DevoraApp(viewModel: DevoraViewModel = viewModel()) {
     val streamingText by viewModel.streamingText.collectAsStateWithLifecycle()
     val chatError by viewModel.chatError.collectAsStateWithLifecycle()
     val connectionStatus by viewModel.connectionStatus.collectAsStateWithLifecycle()
+    val elevenLabsStatus by viewModel.elevenLabsStatus.collectAsStateWithLifecycle()
+    val elevenLabsVoices by viewModel.elevenLabsVoices.collectAsStateWithLifecycle()
+    val isLoadingVoices by viewModel.isLoadingVoices.collectAsStateWithLifecycle()
     val imageStudioState by viewModel.imageStudioState.collectAsStateWithLifecycle()
     val selectedStudioImageUri by viewModel.selectedStudioImageUri.collectAsStateWithLifecycle()
     val toastEvent by viewModel.toastEvent.collectAsStateWithLifecycle()
@@ -114,7 +119,11 @@ fun DevoraApp(viewModel: DevoraViewModel = viewModel()) {
     val isListening by viewModel.voiceManager.isListening.collectAsStateWithLifecycle()
     val voicePartialText by viewModel.voiceManager.partialText.collectAsStateWithLifecycle()
     val voiceError by viewModel.voiceManager.voiceError.collectAsStateWithLifecycle()
+    val voiceNotice by viewModel.voiceManager.voiceNotice.collectAsStateWithLifecycle()
     val speakingMessageId by viewModel.voiceManager.speakingMessageId.collectAsStateWithLifecycle()
+    val playbackState by viewModel.voiceManager.playbackState.collectAsStateWithLifecycle()
+    val activeVoiceEngine by viewModel.voiceManager.activeVoiceEngine.collectAsStateWithLifecycle()
+    val isPreviewingVoice by viewModel.voiceManager.isPreviewingVoice.collectAsStateWithLifecycle()
 
     LaunchedEffect(toastEvent) {
         val msg = toastEvent
@@ -317,6 +326,7 @@ fun DevoraApp(viewModel: DevoraViewModel = viewModel()) {
 
                             composable(DevoraRoutes.CHAT) {
                                 ChatScreen(
+                                    activeSessionId = activeSessionId,
                                     messages = activeMessages,
                                     settings = settings,
                                     activeMode = activeMode,
@@ -328,20 +338,21 @@ fun DevoraApp(viewModel: DevoraViewModel = viewModel()) {
                                     isListening = isListening,
                                     voicePartialText = voicePartialText,
                                     voiceError = voiceError,
+                                    voiceNotice = voiceNotice,
                                     speakingMessageId = speakingMessageId,
+                                    playbackState = playbackState,
+                                    activeVoiceEngine = activeVoiceEngine,
                                     onBack = { navController.popBackStack() },
                                     onInputChange = viewModel::updateChatInput,
                                     onSend = { viewModel.sendMessage() },
+                                    onQuickPrompt = viewModel::sendQuickPrompt,
                                     onStopGenerating = viewModel::stopGenerating,
                                     onNewChat = { viewModel.startNewChat("GENERAL", null) },
                                     onClearChat = viewModel::clearActiveConversation,
                                     onExportChat = {
-                                        val sid = activeSessionId
-                                        if (sid != null) {
-                                            scope.launch {
-                                                val exportText = viewModel.buildExportText(sid)
-                                                shareConversation(context, exportText)
-                                            }
+                                        scope.launch {
+                                            val exportText = viewModel.buildExportText(activeSessionId)
+                                            shareConversation(context, exportText)
                                         }
                                     },
                                     onPickImage = viewModel::attachImageFromPicker,
@@ -353,7 +364,9 @@ fun DevoraApp(viewModel: DevoraViewModel = viewModel()) {
                                     },
                                     onRegenerateMessage = viewModel::regenerateMessage,
                                     onEditUserMessage = viewModel::editAndResendUserMessage,
-                                    onSpeakMessage = viewModel.voiceManager::speak,
+                                    onSpeakMessage = viewModel::speakMessage,
+                                    onPauseOrResumeVoice = viewModel::pauseOrResumeVoice,
+                                    onStopVoicePlayback = viewModel::stopVoicePlayback,
                                     onSaveMemory = { text ->
                                         viewModel.saveMemory(text, "Insight")
                                     },
@@ -373,6 +386,7 @@ fun DevoraApp(viewModel: DevoraViewModel = viewModel()) {
                                             navController.navigate(DevoraRoutes.CHAT)
                                         },
                                         onDeleteSession = viewModel::deleteSession,
+                                        onClearAllHistory = viewModel::clearAllChatHistory,
                                         onExportSession = { session ->
                                             scope.launch {
                                                 val exportText = viewModel.buildExportText(session.id)
@@ -408,18 +422,54 @@ fun DevoraApp(viewModel: DevoraViewModel = viewModel()) {
                                     SettingsScreen(
                                         settings = settings,
                                         connectionStatus = connectionStatus,
+                                        elevenLabsStatus = elevenLabsStatus,
+                                        elevenLabsVoices = elevenLabsVoices,
+                                        isLoadingVoices = isLoadingVoices,
+                                        isPreviewingVoice = isPreviewingVoice,
+                                        playbackState = playbackState,
+                                        activeVoiceEngine = activeVoiceEngine,
                                         memories = memories,
                                         onSelectModel = viewModel::setSelectedModel,
                                         onSaveCustomModelId = viewModel::setCustomModelId,
                                         onSaveApiKey = viewModel::setGeminiApiKey,
                                         onSaveSystemPrompt = viewModel::setSystemPrompt,
                                         onResetSystemPrompt = viewModel::resetSystemPrompt,
-                                        onSelectLanguage = viewModel::setLanguagePreference,
+                                        onSelectChatLanguage = viewModel::setChatLanguage,
+                                        onSelectVoiceLanguage = viewModel::setVoiceLanguage,
                                         onToggleAutoSpeak = viewModel::setAutoSpeak,
+                                        onPauseOrResumeVoice = viewModel::pauseOrResumeVoice,
+                                        onStopVoice = viewModel::stopVoicePlayback,
+                                        onSaveElevenLabsKey = viewModel::setElevenLabsApiKey,
+                                        onTestElevenLabsConnection = { draft -> viewModel.testElevenLabsConnection(draft) },
+                                        onLoadElevenLabsVoices = { draft -> viewModel.fetchElevenLabsVoices(draft) },
+                                        onSelectElevenLabsVoice = viewModel::selectElevenLabsVoice,
+                                        onSelectElevenLabsModel = viewModel::setElevenLabsModel,
+                                        onPreviewElevenLabsVoice = { draft -> viewModel.previewElevenLabsVoice(draft) },
                                         onTestConnection = { draftKey -> viewModel.testAiConnection(draftKey) },
+                                        onToggleMemory = viewModel::setMemoryEnabled,
                                         onAddMemory = { text -> viewModel.saveMemory(text, "Preference") },
+                                        onUpdateMemory = viewModel::updateMemory,
                                         onDeleteMemory = viewModel::deleteMemory,
                                         onClearAllMemories = viewModel::clearAllMemories,
+                                        onOpenPrivacy = { navController.navigate(DevoraRoutes.PRIVACY) },
+                                        onShowMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } },
+                                        modifier = Modifier.statusBarsPadding()
+                                    )
+                                }
+                            }
+
+                            composable(DevoraRoutes.PRIVACY) {
+                                DevoraBackground {
+                                    PrivacyScreen(
+                                        sessionCount = sessions.size,
+                                        memoryCount = memories.size,
+                                        hasApiKey = settings.hasApiKey,
+                                        hasElevenLabsKey = settings.hasElevenLabsKey,
+                                        onClearChatHistory = viewModel::clearAllChatHistory,
+                                        onClearAllMemories = viewModel::clearAllMemories,
+                                        onDeleteApiKey = { viewModel.setGeminiApiKey("") },
+                                        onDeleteElevenLabsKey = { viewModel.setElevenLabsApiKey("") },
+                                        onBack = { navController.popBackStack() },
                                         modifier = Modifier.statusBarsPadding()
                                     )
                                 }

@@ -48,7 +48,9 @@ import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.Stop
@@ -107,9 +109,13 @@ import com.example.ui.theme.NeonCyan
 import com.example.ui.theme.NeonPurple
 import com.example.ui.theme.ObsidianVoid
 import com.example.ui.theme.SoftLavender
+import com.example.ui.theme.WarningAmber
+import com.example.voice.VoiceEngine
+import com.example.voice.VoicePlaybackState
 
 @Composable
 fun ChatScreen(
+    activeSessionId: String,
     messages: List<ChatMessageEntity>,
     settings: DevoraSettings,
     activeMode: String,
@@ -121,10 +127,14 @@ fun ChatScreen(
     isListening: Boolean,
     voicePartialText: String,
     voiceError: String?,
+    voiceNotice: String?,
     speakingMessageId: String?,
+    playbackState: VoicePlaybackState,
+    activeVoiceEngine: VoiceEngine,
     onBack: () -> Unit,
     onInputChange: (String) -> Unit,
     onSend: () -> Unit,
+    onQuickPrompt: (String) -> Unit,
     onStopGenerating: () -> Unit,
     onNewChat: () -> Unit,
     onClearChat: () -> Unit,
@@ -136,6 +146,8 @@ fun ChatScreen(
     onRegenerateMessage: (ChatMessageEntity) -> Unit,
     onEditUserMessage: (ChatMessageEntity, String) -> Unit,
     onSpeakMessage: (String, String) -> Unit,
+    onPauseOrResumeVoice: () -> Unit,
+    onStopVoicePlayback: () -> Unit,
     onSaveMemory: (String) -> Unit,
     onNotifyCopied: () -> Unit,
     onOpenSettings: () -> Unit = {}
@@ -179,7 +191,11 @@ fun ChatScreen(
         }
     }
 
-    LaunchedEffect(messages.size, streamingText.length, isGenerating) {
+    LaunchedEffect(activeSessionId) {
+        listState.scrollToItem(0)
+    }
+
+    LaunchedEffect(activeSessionId, messages.size, streamingText.length, isGenerating) {
         val total = messages.size + if (isGenerating) 1 else 0
         if (total > 0) {
             listState.animateScrollToItem(total - 1)
@@ -287,61 +303,143 @@ fun ChatScreen(
                     }
                 }
 
-                // Messages List
-                LazyColumn(
-                    state = listState,
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    if (messages.isEmpty() && !isGenerating) {
-                        item {
-                            ChatEmptyState(
-                                activeMode = activeMode,
-                                hasApiKey = settings.hasApiKey,
-                                onOpenSettings = onOpenSettings,
-                                onQuickPrompt = { prompt ->
-                                    onInputChange(prompt)
-                                    onSend()
-                                }
-                            )
-                        }
+                // Welcome & Suggested Prompts sit SEPARATELY from actual conversation messages.
+                if (messages.isEmpty() && !isGenerating) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        contentAlignment = Alignment.TopCenter
+                    ) {
+                        ChatEmptyState(
+                            activeMode = activeMode,
+                            chatLanguageLabel = settings.chatLanguage.label,
+                            voiceLanguageLabel = settings.voiceLanguage.label,
+                            hasApiKey = settings.hasApiKey,
+                            onOpenSettings = onOpenSettings,
+                            onQuickPrompt = onQuickPrompt
+                        )
                     }
-
-                    items(messages, key = { it.id }) { msg ->
-                        if (msg.role == "user") {
-                            UserMessageBubble(
-                                message = msg,
-                                onEdit = {
-                                    editingMessage = msg
-                                    editDraft = msg.text
-                                }
-                            )
-                        } else {
-                            AiMessageBubble(
-                                message = msg,
-                                isSpeaking = speakingMessageId == msg.id,
-                                onCopy = {
-                                    clipboard.setText(AnnotatedString(msg.text))
-                                    onNotifyCopied()
-                                },
-                                onSpeak = { onSpeakMessage(msg.id, msg.text) },
-                                onRegenerate = { onRegenerateMessage(msg) },
-                                onSaveMemory = { onSaveMemory(msg.text) }
-                            )
+                } else {
+                    // Messages List (strictly contains only persisted/streaming messages for activeSessionId)
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .testTag("chat_messages_list"),
+                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(messages, key = { "${activeSessionId}_${it.id}" }) { msg ->
+                            if (msg.role == "user") {
+                                UserMessageBubble(
+                                    message = msg,
+                                    onEdit = {
+                                        editingMessage = msg
+                                        editDraft = msg.text
+                                    }
+                                )
+                            } else {
+                                AiMessageBubble(
+                                    message = msg,
+                                    isActiveVoiceMsg = speakingMessageId == msg.id,
+                                    playbackState = if (speakingMessageId == msg.id) playbackState else VoicePlaybackState.IDLE,
+                                    onCopy = {
+                                        clipboard.setText(AnnotatedString(msg.text))
+                                        onNotifyCopied()
+                                    },
+                                    onSpeak = { onSpeakMessage(msg.id, msg.text) },
+                                    onPauseOrResume = onPauseOrResumeVoice,
+                                    onStopVoice = onStopVoicePlayback,
+                                    onRegenerate = { onRegenerateMessage(msg) },
+                                    onSaveMemory = { onSaveMemory(msg.text) }
+                                )
+                            }
                         }
-                    }
 
-                    if (isGenerating) {
-                        item(key = "streaming_bubble") {
-                            StreamingAiBubble(streamingText = streamingText)
+                        if (isGenerating) {
+                            item(key = "${activeSessionId}_streaming_bubble") {
+                                StreamingAiBubble(streamingText = streamingText)
+                            }
                         }
                     }
                 }
 
-                // Voice Listening / Error Banners
+                // Active Voice Playback Bar (Play / Pause / Stop + clear engine label)
+                AnimatedVisibility(visible = playbackState != VoicePlaybackState.IDLE && speakingMessageId != null) {
+                    Surface(
+                        color = NavyElevated.copy(alpha = 0.94f),
+                        border = BorderStroke(
+                            1.dp,
+                            if (activeVoiceEngine == VoiceEngine.ELEVENLABS) NeonPurple.copy(alpha = 0.65f) else WarningAmber.copy(alpha = 0.55f)
+                        ),
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                            .testTag("active_voice_playback_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.GraphicEq,
+                                contentDescription = null,
+                                tint = if (activeVoiceEngine == VoiceEngine.ELEVENLABS) NeonCyan else WarningAmber,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = activeVoiceEngine.displayLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (activeVoiceEngine == VoiceEngine.ELEVENLABS) NeonCyan else WarningAmber
+                                )
+                                Text(
+                                    text = when (playbackState) {
+                                        VoicePlaybackState.LOADING -> "Generating ${settings.voiceLanguage.label} audio..."
+                                        VoicePlaybackState.PLAYING -> "Speaking (${settings.voiceLanguage.label})..."
+                                        VoicePlaybackState.PAUSED -> "Paused"
+                                        VoicePlaybackState.IDLE -> ""
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = CrispWhite
+                                )
+                            }
+                            if (playbackState == VoicePlaybackState.PLAYING || playbackState == VoicePlaybackState.PAUSED) {
+                                IconButton(
+                                    onClick = onPauseOrResumeVoice,
+                                    modifier = Modifier
+                                        .minimumInteractiveComponentSize()
+                                        .testTag("voice_bar_pause_resume_button")
+                                ) {
+                                    Icon(
+                                        imageVector = if (playbackState == VoicePlaybackState.PAUSED) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                        contentDescription = if (playbackState == VoicePlaybackState.PAUSED) "Resume voice" else "Pause voice",
+                                        tint = NeonCyan
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onStopVoicePlayback,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .testTag("voice_bar_stop_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Stop,
+                                    contentDescription = "Stop voice",
+                                    tint = ErrorCoral
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Voice Listening Banner
                 AnimatedVisibility(visible = isListening) {
                     Surface(
                         color = ElectricBlue.copy(alpha = 0.22f),
@@ -362,7 +460,7 @@ fun ChatScreen(
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
-                                text = voicePartialText.ifBlank { "Listening... Speak in English or Hindi" },
+                                text = voicePartialText.ifBlank { "Listening (${settings.voiceLanguage.label})..." },
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = CrispWhite,
                                 modifier = Modifier.weight(1f)
@@ -374,7 +472,7 @@ fun ChatScreen(
                     }
                 }
 
-                val activeBannerError = chatError ?: voiceError ?: if (permissionDeniedNotice) {
+                val activeBannerError = chatError ?: voiceError ?: voiceNotice ?: if (permissionDeniedNotice) {
                     "Microphone permission denied. Enable it in system settings to use Voice Input."
                 } else null
 
@@ -644,6 +742,8 @@ fun ChatScreen(
 @Composable
 private fun ChatEmptyState(
     activeMode: String,
+    chatLanguageLabel: String,
+    voiceLanguageLabel: String,
     hasApiKey: Boolean,
     onOpenSettings: () -> Unit,
     onQuickPrompt: (String) -> Unit
@@ -667,27 +767,37 @@ private fun ChatEmptyState(
         )
         else -> listOf(
             "What can you help me build or learn today?",
-            "नमस्ते Devora! मुझे आज के लिए एक स्मार्ट प्रोडक्टिविटी प्लान बताओ।"
+            "Mujhe aaj ke liye ek smart productivity plan batao."
         )
     }
 
-    GlassCard(modifier = Modifier.fillMaxWidth()) {
+    GlassCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("chat_welcome_card")
+    ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             DevoraAvatar(size = 44.dp)
             Spacer(modifier = Modifier.width(12.dp))
             Column {
                 Text(
-                    text = "Devora is ready ($activeMode)",
+                    text = "New Chat • $activeMode",
                     style = MaterialTheme.typography.titleMedium,
                     color = CrispWhite
                 )
                 Text(
-                    text = "Ask in English or Hindi, attach an image, or tap the mic.",
+                    text = "Chat: $chatLanguageLabel • Voice: $voiceLanguageLabel",
                     style = MaterialTheme.typography.bodySmall,
                     color = MutedSlate
                 )
             }
         }
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            text = "Suggested prompts below start in this new chat and are not saved as previous messages.",
+            style = MaterialTheme.typography.labelSmall,
+            color = MutedSlate
+        )
         if (!hasApiKey) {
             Spacer(modifier = Modifier.height(12.dp))
             Button(
@@ -813,9 +923,12 @@ private fun UserMessageBubble(
 @Composable
 private fun AiMessageBubble(
     message: ChatMessageEntity,
-    isSpeaking: Boolean,
+    isActiveVoiceMsg: Boolean,
+    playbackState: VoicePlaybackState,
     onCopy: () -> Unit,
     onSpeak: () -> Unit,
+    onPauseOrResume: () -> Unit,
+    onStopVoice: () -> Unit,
     onRegenerate: () -> Unit,
     onSaveMemory: () -> Unit
 ) {
@@ -861,12 +974,29 @@ private fun AiMessageBubble(
             ) {
                 if (!message.isError) {
                     BubbleMiniAction(Icons.Rounded.ContentCopy, stringResource(R.string.copy_response), onCopy)
-                    BubbleMiniAction(
-                        icon = if (isSpeaking) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
-                        label = if (isSpeaking) stringResource(R.string.stop_speaking) else stringResource(R.string.speak_response),
-                        tint = if (isSpeaking) NeonCyan else MutedSlate,
-                        onClick = onSpeak
-                    )
+                    if (isActiveVoiceMsg && playbackState != VoicePlaybackState.IDLE) {
+                        if (playbackState == VoicePlaybackState.PLAYING || playbackState == VoicePlaybackState.PAUSED) {
+                            BubbleMiniAction(
+                                icon = if (playbackState == VoicePlaybackState.PAUSED) Icons.Rounded.PlayArrow else Icons.Rounded.Pause,
+                                label = if (playbackState == VoicePlaybackState.PAUSED) "Resume" else "Pause",
+                                tint = NeonCyan,
+                                onClick = onPauseOrResume
+                            )
+                        }
+                        BubbleMiniAction(
+                            icon = Icons.Rounded.Stop,
+                            label = stringResource(R.string.stop_speaking),
+                            tint = ErrorCoral,
+                            onClick = onStopVoice
+                        )
+                    } else {
+                        BubbleMiniAction(
+                            icon = Icons.AutoMirrored.Rounded.VolumeUp,
+                            label = stringResource(R.string.speak_response),
+                            tint = MutedSlate,
+                            onClick = onSpeak
+                        )
+                    }
                     BubbleMiniAction(Icons.Rounded.BookmarkAdd, "Remember", onSaveMemory)
                 }
                 BubbleMiniAction(Icons.Rounded.Refresh, stringResource(R.string.regenerate_response), onRegenerate)
